@@ -1,0 +1,277 @@
+openapi: 3.0.3
+info:
+  title: GophKeeper API
+  description: |
+    REST API for the GophKeeper password manager.
+
+    The server stores only encrypted vault payloads. Encryption keys never leave the client.
+    Authentication uses JWT Bearer tokens issued by `/api/v1/register` and `/api/v1/login`.
+
+    Sync model: each user has a monotonically increasing revision counter.
+    Clients push dirty items with `expected_revision` (optimistic concurrency) and pull with `since`.
+  version: 1.0.0
+servers:
+  - url: http://localhost:8080
+    description: Local development
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: OK
+  /api/v1/register:
+    post:
+      summary: Register a new user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "409":
+          description: Login already taken
+  /api/v1/login:
+    post:
+      summary: Authenticate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "401":
+          description: Invalid credentials
+  /api/v1/sync:
+    get:
+      summary: Pull vault changes
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: since
+          schema:
+            type: integer
+            format: int64
+            default: 0
+          description: Return items with revision greater than this value
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PullResponse"
+    post:
+      summary: Push vault changes
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushResponse"
+  /api/v1/items:
+    post:
+      summary: Create an encrypted item
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VaultItem"
+      responses:
+        "201":
+          description: Created
+  /api/v1/items/{id}:
+    get:
+      summary: Get an item by id
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ItemID"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VaultItem"
+        "404":
+          description: Not found
+    put:
+      summary: Update an item
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ItemID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, payload, nonce, expected_revision]
+              properties:
+                type:
+                  $ref: "#/components/schemas/ItemType"
+                payload:
+                  type: string
+                  format: byte
+                nonce:
+                  type: string
+                  format: byte
+                expected_revision:
+                  type: integer
+                  format: int64
+      responses:
+        "200":
+          description: OK
+        "409":
+          description: Revision conflict
+    delete:
+      summary: Soft-delete an item
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ItemID"
+        - in: query
+          name: expected_revision
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: OK
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    ItemID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    Credentials:
+      type: object
+      required: [login, password]
+      properties:
+        login:
+          type: string
+        password:
+          type: string
+          minLength: 8
+    TokenResponse:
+      type: object
+      properties:
+        token:
+          type: string
+    ItemType:
+      type: string
+      enum: [login, text, binary, card, otp]
+    VaultItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        type:
+          $ref: "#/components/schemas/ItemType"
+        payload:
+          type: string
+          format: byte
+          description: AES-GCM ciphertext (client-side encryption)
+        nonce:
+          type: string
+          format: byte
+        revision:
+          type: integer
+          format: int64
+        deleted:
+          type: boolean
+        updated_at:
+          type: string
+          format: date-time
+    PullResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VaultItem"
+        latest_revision:
+          type: integer
+          format: int64
+    PushRequest:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, type, payload, nonce, expected_revision]
+            properties:
+              id:
+                type: string
+                format: uuid
+              type:
+                $ref: "#/components/schemas/ItemType"
+              payload:
+                type: string
+                format: byte
+              nonce:
+                type: string
+                format: byte
+              deleted:
+                type: boolean
+              expected_revision:
+                type: integer
+                format: int64
+    PushResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/VaultItem"
+        latest_revision:
+          type: integer
+          format: int64
+        conflicts:
+          type: array
+          items:
+            type: string
+            format: uuid
