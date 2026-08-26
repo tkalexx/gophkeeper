@@ -52,6 +52,10 @@ func (s *Service) Run() (*Result, error) {
 		})
 	}
 
+	// Pull всегда с ревизии до push: конфликтующие записи попадут в ответ
+	// и ApplyRemote сбросит локальный dirty.
+	since := sess.LastRevision
+
 	res := &Result{}
 	if len(pushItems) > 0 {
 		pushResp, err := s.client.Push(pushItems)
@@ -65,12 +69,9 @@ func (s *Service) Run() (*Result, error) {
 				return nil, err
 			}
 		}
-		if pushResp.LatestRevision > sess.LastRevision {
-			sess.LastRevision = pushResp.LatestRevision
-		}
 	}
 
-	pull, err := s.client.Pull(sess.LastRevision)
+	pull, err := s.client.Pull(since)
 	if err != nil {
 		return nil, fmt.Errorf("pull: %w", err)
 	}

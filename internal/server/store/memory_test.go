@@ -14,7 +14,7 @@ import (
 func TestMemoryUserAndItems(t *testing.T) {
 	ctx := context.Background()
 	m := store.NewMemory()
-	u := &domain.User{ID: uuid.NewString(), Login: "alice", PasswordHash: "h", CreatedAt: time.Now().UTC()}
+	u := &domain.User{ID: uuid.NewString(), Login: "alice", PasswordHash: "h", Salt: []byte("0123456789abcdef"), CreatedAt: time.Now().UTC()}
 	if err := m.Create(ctx, u); err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,8 @@ func TestSyncPushPull(t *testing.T) {
 	defer ts.Close()
 
 	client := api.New(ts.URL)
-	token, err := client.Register("syncuser", "password1")
+	salt := []byte("0123456789abcdef")
+	reg, err := client.Register("syncuser", "password1", salt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,8 +38,8 @@ func TestSyncPushPull(t *testing.T) {
 	if err := st.SaveSession(local.Session{
 		ServerURL:      ts.URL,
 		Login:          "syncuser",
-		Token:          token,
-		Salt:           []byte("0123456789abcdef"),
+		Token:          reg.Token,
+		Salt:           salt,
 		MasterKeyCheck: []byte("x"),
 		MasterKeyNonce: []byte("y"),
 	}); err != nil {
@@ -73,7 +74,7 @@ func TestSyncPushPull(t *testing.T) {
 		t.Fatalf("dirty left: %v %d", err, len(dirty))
 	}
 
-	// Second device pulls
+	// Второе устройство забирает изменения.
 	st2, err := local.New(filepath.Join(t.TempDir(), "v2.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -82,8 +83,8 @@ func TestSyncPushPull(t *testing.T) {
 	if err := st2.SaveSession(local.Session{
 		ServerURL:      ts.URL,
 		Login:          "syncuser",
-		Token:          token,
-		Salt:           []byte("0123456789abcdef"),
+		Token:          reg.Token,
+		Salt:           salt,
 		MasterKeyCheck: []byte("x"),
 		MasterKeyNonce: []byte("y"),
 	}); err != nil {
@@ -99,6 +100,72 @@ func TestSyncPushPull(t *testing.T) {
 	list, err := st2.List()
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list %v %d", err, len(list))
+	}
+}
+
+func TestSyncConflictAppliesRemote(t *testing.T) {
+	mem := store.NewMemory()
+	ts := httptest.NewServer(srvapi.New(auth.NewService("s", time.Hour), mem, mem).Router())
+	defer ts.Close()
+
+	client := api.New(ts.URL)
+	salt := []byte("0123456789abcdef")
+	reg, err := client.Register("cuser", "password1", salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+	// Сервер уже имеет запись с revision=1.
+	if _, err := client.Push([]api.PushItem{{
+		ID: id, Type: domain.TypeText,
+		Payload: []byte("server"), Nonce: []byte("123456789012"), ExpectedRevision: 0,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := local.New(filepath.Join(t.TempDir(), "conflict.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SaveSession(local.Session{
+		ServerURL: ts.URL, Login: "cuser", Token: reg.Token, Salt: salt,
+		MasterKeyCheck: []byte("x"), MasterKeyNonce: []byte("y"),
+		LastRevision: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertLocal(local.LocalItem{
+		VaultItem: domain.VaultItem{
+			ID: id, Type: domain.TypeText,
+			Payload: []byte("local"), Nonce: []byte("123456789012"),
+		},
+		Dirty: true, ExpectedRevision: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := sync.New(st, client).Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Conflicts) != 1 || res.Conflicts[0] != id {
+		t.Fatalf("conflicts=%v", res.Conflicts)
+	}
+	if res.Pulled < 1 {
+		t.Fatalf("expected pull of conflicting item, pulled=%d", res.Pulled)
+	}
+	dirty, err := st.DirtyItems()
+	if err != nil || len(dirty) != 0 {
+		t.Fatalf("dirty should be cleared after ApplyRemote: %v %d", err, len(dirty))
+	}
+	got, err := st.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got.Payload) != "server" {
+		t.Fatalf("want server payload, got %q", got.Payload)
 	}
 }
 

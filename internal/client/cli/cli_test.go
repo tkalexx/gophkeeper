@@ -86,6 +86,20 @@ func TestLoginFreshVault(t *testing.T) {
 	_ = st.Clear()
 	_ = st.Close()
 	runWithStdin(t, "bob\npassword1\n", []string{"login", "--server", ts.URL})
+
+	// Соль с сервера должна совпасть с исходной регистрацией — расшифровка работает.
+	st2, err := local.New(filepath.Join(home, "vault.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	sess, err := st2.LoadSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sess.Salt) != 16 {
+		t.Fatalf("expected shared salt, got %d bytes", len(sess.Salt))
+	}
 }
 
 func runWithStdin(t *testing.T, input string, args []string) string {

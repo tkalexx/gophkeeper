@@ -8,7 +8,7 @@
 |------|---------|
 | Протокол | REST JSON (`api/openapi.yaml` — OpenAPI 3) |
 | Auth | bcrypt + JWT (Bearer) |
-| Шифрование | на клиенте: Argon2id → AES-256-GCM; сервер хранит только ciphertext |
+| Шифрование | на клиенте: Argon2id → AES-256-GCM; соль аккаунта хранится на сервере и общая для устройств |
 | Серверное хранилище | PostgreSQL (или in-memory, если `DATABASE_URL` не задан) |
 | Локальный кэш | SQLite (`~/.gophkeeper/vault.db`) |
 | Sync | монотонный `revision` + optimistic concurrency (`expected_revision`) |

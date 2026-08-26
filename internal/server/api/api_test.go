@@ -22,8 +22,11 @@ func setup(t *testing.T) (*httptest.Server, string) {
 	ts := httptest.NewServer(api.New(authSvc, mem, mem).Router())
 	t.Cleanup(ts.Close)
 
-	body := `{"login":"bob","password":"password1"}`
-	res, err := http.Post(ts.URL+"/api/v1/register", "application/json", bytes.NewBufferString(body))
+	body, _ := json.Marshal(map[string]any{
+		"login": "bob", "password": "password1",
+		"salt": []byte("0123456789abcdef"),
+	})
+	res, err := http.Post(ts.URL+"/api/v1/register", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,8 +36,12 @@ func setup(t *testing.T) (*httptest.Server, string) {
 	}
 	var tok struct {
 		Token string `json:"token"`
+		Salt  []byte `json:"salt"`
 	}
 	_ = json.NewDecoder(res.Body).Decode(&tok)
+	if len(tok.Salt) != 16 {
+		t.Fatalf("expected salt in register response")
+	}
 	return ts, tok.Token
 }
 
@@ -185,13 +192,28 @@ func TestRegisterValidationAndConflict(t *testing.T) {
 		t.Fatalf("status %d", res.StatusCode)
 	}
 
-	body := `{"login":"carol","password":"password1"}`
-	res, err = http.Post(ts.URL+"/api/v1/register", "application/json", bytes.NewBufferString(body))
+	res, err = http.Post(ts.URL+"/api/v1/register", "application/json", bytes.NewBufferString(`{"login":"carol","password":"password1"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	res, err = http.Post(ts.URL+"/api/v1/register", "application/json", bytes.NewBufferString(body))
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing salt status %d", res.StatusCode)
+	}
+
+	body, _ := json.Marshal(map[string]any{
+		"login": "carol", "password": "password1",
+		"salt": []byte("0123456789abcdef"),
+	})
+	res, err = http.Post(ts.URL+"/api/v1/register", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("first register status %d", res.StatusCode)
+	}
+	res, err = http.Post(ts.URL+"/api/v1/register", "application/json", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

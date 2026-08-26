@@ -4,13 +4,14 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
+	"strconv"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
+	"github.com/tkalexx/gophkeeper/internal/crypto"
 	"github.com/tkalexx/gophkeeper/internal/domain"
 	"github.com/tkalexx/gophkeeper/internal/server/auth"
 	mw "github.com/tkalexx/gophkeeper/internal/server/middleware"
@@ -29,42 +30,57 @@ func New(a *auth.Service, users store.UserRepository, items store.ItemRepository
 	return &Server{auth: a, users: users, items: items}
 }
 
-// Router возвращает настроенный роутер chi.
+// Router возвращает http.Handler на стандартном ServeMux.
 func (s *Server) Router() http.Handler {
-	r := chi.NewRouter()
-	r.Use(chimw.RequestID)
-	r.Use(chimw.RealIP)
-	r.Use(chimw.Logger)
-	r.Use(chimw.Recoverer)
+	mux := http.NewServeMux()
 
-	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
-	r.Route("/api/v1", func(r chi.Router) {
-		r.Post("/register", s.handleRegister)
-		r.Post("/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/register", s.handleRegister)
+	mux.HandleFunc("POST /api/v1/login", s.handleLogin)
 
-		r.Group(func(r chi.Router) {
-			r.Use(mw.Auth(s.auth))
-			r.Get("/sync", s.handlePull)
-			r.Post("/sync", s.handlePush)
-			r.Get("/items/{id}", s.handleGetItem)
-			r.Post("/items", s.handleCreateItem)
-			r.Put("/items/{id}", s.handleUpdateItem)
-			r.Delete("/items/{id}", s.handleDeleteItem)
-		})
+	authMw := mw.Auth(s.auth)
+	mux.Handle("GET /api/v1/sync", authMw(http.HandlerFunc(s.handlePull)))
+	mux.Handle("POST /api/v1/sync", authMw(http.HandlerFunc(s.handlePush)))
+	mux.Handle("GET /api/v1/items/{id}", authMw(http.HandlerFunc(s.handleGetItem)))
+	mux.Handle("POST /api/v1/items", authMw(http.HandlerFunc(s.handleCreateItem)))
+	mux.Handle("PUT /api/v1/items/{id}", authMw(http.HandlerFunc(s.handleUpdateItem)))
+	mux.Handle("DELETE /api/v1/items/{id}", authMw(http.HandlerFunc(s.handleDeleteItem)))
+
+	return withRecover(withLogging(mux))
+}
+
+func withLogging(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(start))
 	})
-	return r
+}
+
+func withRecover(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("panic: %v", rec)
+				http.Error(w, `{"error":"internal error"}`, http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 type credentialsRequest struct {
 	Login    string `json:"login"`
 	Password string `json:"password"`
+	Salt     []byte `json:"salt,omitempty"`
 }
 
 type tokenResponse struct {
 	Token string `json:"token"`
+	Salt  []byte `json:"salt"`
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +93,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "login required; password min 8 chars")
 		return
 	}
+	if len(req.Salt) != crypto.SaltSize {
+		writeError(w, http.StatusBadRequest, "salt required (16 bytes)")
+		return
+	}
 	hash, err := s.auth.HashPassword(req.Password)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "hash failed")
@@ -86,6 +106,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		ID:           uuid.NewString(),
 		Login:        req.Login,
 		PasswordHash: hash,
+		Salt:         append([]byte(nil), req.Salt...),
 		CreatedAt:    time.Now().UTC(),
 	}
 	if err := s.users.Create(r.Context(), user); err != nil {
@@ -101,7 +122,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "token failed")
 		return
 	}
-	writeJSON(w, http.StatusCreated, tokenResponse{Token: token})
+	writeJSON(w, http.StatusCreated, tokenResponse{Token: token, Salt: user.Salt})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +145,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "token failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, tokenResponse{Token: token})
+	writeJSON(w, http.StatusOK, tokenResponse{Token: token, Salt: user.Salt})
 }
 
 type pullResponse struct {
@@ -136,10 +157,12 @@ func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
 	userID, _ := mw.UserIDFromContext(r.Context())
 	var since int64
 	if v := r.URL.Query().Get("since"); v != "" {
-		if _, err := parseInt64(v, &since); err != nil {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid since")
 			return
 		}
+		since = n
 	}
 	items, err := s.items.ListSince(r.Context(), userID, since)
 	if err != nil {
@@ -247,7 +270,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetItem(w http.ResponseWriter, r *http.Request) {
 	userID, _ := mw.UserIDFromContext(r.Context())
-	id := chi.URLParam(r, "id")
+	id := r.PathValue("id")
 	it, err := s.items.GetItem(r.Context(), userID, id)
 	if errors.Is(err, domain.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "not found")
@@ -287,7 +310,7 @@ func (s *Server) handleCreateItem(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 	userID, _ := mw.UserIDFromContext(r.Context())
-	id := chi.URLParam(r, "id")
+	id := r.PathValue("id")
 	var body struct {
 		Type             domain.ItemType `json:"type"`
 		Payload          []byte          `json:"payload"`
@@ -316,13 +339,15 @@ func (s *Server) handleUpdateItem(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteItem(w http.ResponseWriter, r *http.Request) {
 	userID, _ := mw.UserIDFromContext(r.Context())
-	id := chi.URLParam(r, "id")
+	id := r.PathValue("id")
 	var expected int64 = -1
 	if v := r.URL.Query().Get("expected_revision"); v != "" {
-		if _, err := parseInt64(v, &expected); err != nil {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid expected_revision")
 			return
 		}
+		expected = n
 	}
 	it, err := s.items.SoftDelete(r.Context(), userID, id, expected)
 	if errors.Is(err, domain.ErrNotFound) {
@@ -348,16 +373,4 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
-}
-
-func parseInt64(s string, dest *int64) (int, error) {
-	var n int64
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0, errors.New("not an int")
-		}
-		n = n*10 + int64(c-'0')
-	}
-	*dest = n
-	return 0, nil
 }

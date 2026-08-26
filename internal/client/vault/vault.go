@@ -27,18 +27,24 @@ func Unlock(sess *local.Session, password string) (crypto.MasterKey, error) {
 	return key, nil
 }
 
-// NewSessionCrypto создаёт salt и материал проверки мастер-ключа.
+// NewSessionCrypto создаёт случайный salt и материал проверки мастер-ключа.
 func NewSessionCrypto(password string) (salt, check, nonce []byte, key crypto.MasterKey, err error) {
 	salt, err = crypto.NewSalt()
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	key = crypto.DeriveKey(password, salt)
+	return SessionCryptoFromSalt(password, salt)
+}
+
+// SessionCryptoFromSalt строит check-blob для уже известной соли (логин на другом устройстве).
+func SessionCryptoFromSalt(password string, salt []byte) (outSalt, check, nonce []byte, key crypto.MasterKey, err error) {
+	outSalt = append([]byte(nil), salt...)
+	key = crypto.DeriveKey(password, outSalt)
 	check, nonce, err = crypto.Encrypt(key, checkPlain)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	return salt, check, nonce, key, nil
+	return outSalt, check, nonce, key, nil
 }
 
 // EncryptLogin шифрует login-payload в dirty локальную запись.

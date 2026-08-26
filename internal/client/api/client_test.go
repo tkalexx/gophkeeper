@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,14 +19,21 @@ func TestClientRegisterLoginPushPull(t *testing.T) {
 	ts := httptest.NewServer(srvapi.New(auth.NewService("s", time.Hour), mem, mem).Router())
 	defer ts.Close()
 
+	salt := []byte("0123456789abcdef")
 	c := api.New(ts.URL + "/")
-	token, err := c.Register("u1", "password1")
-	if err != nil || token == "" {
-		t.Fatalf("%v %q", err, token)
+	reg, err := c.Register("u1", "password1", salt)
+	if err != nil || reg.Token == "" {
+		t.Fatalf("%v %+v", err, reg)
 	}
-	token2, err := c.Login("u1", "password1")
-	if err != nil || token2 == "" {
+	if !bytes.Equal(reg.Salt, salt) {
+		t.Fatalf("salt mismatch")
+	}
+	login, err := c.Login("u1", "password1")
+	if err != nil || login.Token == "" {
 		t.Fatalf("%v", err)
+	}
+	if !bytes.Equal(login.Salt, salt) {
+		t.Fatalf("login salt mismatch")
 	}
 	push, err := c.Push([]api.PushItem{{
 		ID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", Type: domain.TypeText,
@@ -45,7 +53,7 @@ func TestClientErrors(t *testing.T) {
 	ts := httptest.NewServer(srvapi.New(auth.NewService("s", time.Hour), mem, mem).Router())
 	defer ts.Close()
 	c := api.New(ts.URL)
-	if _, err := c.Register("u", "short"); err == nil {
+	if _, err := c.Register("u", "short", []byte("0123456789abcdef")); err == nil {
 		t.Fatal("expected error")
 	}
 	if _, err := c.Login("nope", "password1"); err == nil {
@@ -55,7 +63,6 @@ func TestClientErrors(t *testing.T) {
 	if _, err := c2.Pull(0); err == nil {
 		t.Fatal("expected unauthorized")
 	}
-	// health via raw client to keep server warm
 	res, _ := http.Get(ts.URL + "/healthz")
 	if res != nil {
 		res.Body.Close()

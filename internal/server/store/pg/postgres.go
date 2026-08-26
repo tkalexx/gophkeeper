@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY,
     login TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
+    salt BYTEA NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -54,6 +55,8 @@ CREATE TABLE IF NOT EXISTS user_revisions (
     user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     revision BIGINT NOT NULL DEFAULT 0
 );
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS salt BYTEA;
 `
 	_, err := p.pool.Exec(ctx, q)
 	if err != nil {
@@ -71,8 +74,8 @@ func (p *Postgres) Create(ctx context.Context, user *domain.User) error {
 	defer tx.Rollback(ctx)
 
 	_, err = tx.Exec(ctx,
-		`INSERT INTO users (id, login, password_hash, created_at) VALUES ($1, $2, $3, $4)`,
-		user.ID, user.Login, user.PasswordHash, user.CreatedAt,
+		`INSERT INTO users (id, login, password_hash, salt, created_at) VALUES ($1, $2, $3, $4, $5)`,
+		user.ID, user.Login, user.PasswordHash, user.Salt, user.CreatedAt,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -91,8 +94,8 @@ func (p *Postgres) Create(ctx context.Context, user *domain.User) error {
 func (p *Postgres) ByLogin(ctx context.Context, login string) (*domain.User, error) {
 	var u domain.User
 	err := p.pool.QueryRow(ctx,
-		`SELECT id, login, password_hash, created_at FROM users WHERE login = $1`, login,
-	).Scan(&u.ID, &u.Login, &u.PasswordHash, &u.CreatedAt)
+		`SELECT id, login, password_hash, salt, created_at FROM users WHERE login = $1`, login,
+	).Scan(&u.ID, &u.Login, &u.PasswordHash, &u.Salt, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -106,8 +109,8 @@ func (p *Postgres) ByLogin(ctx context.Context, login string) (*domain.User, err
 func (p *Postgres) GetUser(ctx context.Context, id string) (*domain.User, error) {
 	var u domain.User
 	err := p.pool.QueryRow(ctx,
-		`SELECT id, login, password_hash, created_at FROM users WHERE id = $1`, id,
-	).Scan(&u.ID, &u.Login, &u.PasswordHash, &u.CreatedAt)
+		`SELECT id, login, password_hash, salt, created_at FROM users WHERE id = $1`, id,
+	).Scan(&u.ID, &u.Login, &u.PasswordHash, &u.Salt, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}

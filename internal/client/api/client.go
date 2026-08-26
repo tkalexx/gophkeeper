@@ -34,40 +34,41 @@ func (c *Client) SetToken(token string) {
 	c.token = token
 }
 
-// Register создаёт учётную запись и возвращает JWT.
-func (c *Client) Register(login, password string) (string, error) {
-	var resp struct {
-		Token string `json:"token"`
-		Error string `json:"error"`
-	}
-	if err := c.doJSON(http.MethodPost, "/api/v1/register", map[string]string{
-		"login": login, "password": password,
-	}, false, &resp); err != nil {
-		return "", err
-	}
-	if resp.Token == "" {
-		return "", fmt.Errorf("register: %s", nonempty(resp.Error, "failed"))
-	}
-	c.token = resp.Token
-	return resp.Token, nil
+// AuthResponse — ответ register/login с JWT и общей солью мастер-ключа.
+type AuthResponse struct {
+	Token string `json:"token"`
+	Salt  []byte `json:"salt"`
+	Error string `json:"error"`
 }
 
-// Login аутентифицирует пользователя и возвращает JWT.
-func (c *Client) Login(login, password string) (string, error) {
-	var resp struct {
-		Token string `json:"token"`
-		Error string `json:"error"`
+// Register создаёт учётную запись с клиентской солью и возвращает JWT + salt.
+func (c *Client) Register(login, password string, salt []byte) (*AuthResponse, error) {
+	var resp AuthResponse
+	if err := c.doJSON(http.MethodPost, "/api/v1/register", map[string]any{
+		"login": login, "password": password, "salt": salt,
+	}, false, &resp); err != nil {
+		return nil, err
 	}
+	if resp.Token == "" {
+		return nil, fmt.Errorf("register: %s", nonempty(resp.Error, "failed"))
+	}
+	c.token = resp.Token
+	return &resp, nil
+}
+
+// Login аутентифицирует пользователя и возвращает JWT + salt аккаунта.
+func (c *Client) Login(login, password string) (*AuthResponse, error) {
+	var resp AuthResponse
 	if err := c.doJSON(http.MethodPost, "/api/v1/login", map[string]string{
 		"login": login, "password": password,
 	}, false, &resp); err != nil {
-		return "", err
+		return nil, err
 	}
 	if resp.Token == "" {
-		return "", fmt.Errorf("login: %s", nonempty(resp.Error, "failed"))
+		return nil, fmt.Errorf("login: %s", nonempty(resp.Error, "failed"))
 	}
 	c.token = resp.Token
-	return resp.Token, nil
+	return &resp, nil
 }
 
 // PullResponse — ответ sync pull.

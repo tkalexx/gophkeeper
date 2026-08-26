@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -90,18 +91,18 @@ func newRegisterCmd() *cobra.Command {
 			defer st.Close()
 
 			client := api.New(server)
-			token, err := client.Register(login, pass)
+			salt, check, nonce, _, err := vault.NewSessionCrypto(pass)
 			if err != nil {
 				return err
 			}
-			salt, check, nonce, _, err := vault.NewSessionCrypto(pass)
+			authResp, err := client.Register(login, pass, salt)
 			if err != nil {
 				return err
 			}
 			if err := st.SaveSession(local.Session{
 				ServerURL:      server,
 				Login:          login,
-				Token:          token,
+				Token:          authResp.Token,
 				Salt:           salt,
 				MasterKeyCheck: check,
 				MasterKeyNonce: nonce,
@@ -141,32 +142,35 @@ func newLoginCmd() *cobra.Command {
 			defer st.Close()
 
 			client := api.New(server)
-			token, err := client.Login(login, pass)
+			authResp, err := client.Login(login, pass)
 			if err != nil {
 				return err
 			}
+			if len(authResp.Salt) == 0 {
+				return fmt.Errorf("server did not return vault salt")
+			}
 
-			// Повторно используем salt при том же логине, иначе создаём новый crypto-материал.
+			// Соль общая для аккаунта: при том же логине и соли переиспользуем локальный vault.
 			sess, err := st.LoadSession()
-			if err == nil && sess.Login == login && len(sess.Salt) > 0 {
+			if err == nil && sess.Login == login && bytes.Equal(sess.Salt, authResp.Salt) {
 				if _, err := vault.Unlock(sess, pass); err != nil {
 					return fmt.Errorf("local vault password mismatch; remove %s to reset local data", paths.DBPath)
 				}
-				sess.Token = token
+				sess.Token = authResp.Token
 				sess.ServerURL = server
 				if err := st.SaveSession(*sess); err != nil {
 					return err
 				}
 			} else {
 				_ = st.Clear()
-				salt, check, nonce, _, err := vault.NewSessionCrypto(pass)
+				salt, check, nonce, _, err := vault.SessionCryptoFromSalt(pass, authResp.Salt)
 				if err != nil {
 					return err
 				}
 				if err := st.SaveSession(local.Session{
 					ServerURL:      server,
 					Login:          login,
-					Token:          token,
+					Token:          authResp.Token,
 					Salt:           salt,
 					MasterKeyCheck: check,
 					MasterKeyNonce: nonce,

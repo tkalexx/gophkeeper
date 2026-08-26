@@ -91,5 +91,6 @@ type User struct {
 	ID           string    `json:"id"`
 	Login        string    `json:"login"`
 	PasswordHash string    `json:"-"`
+	Salt         []byte    `json:"salt,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
